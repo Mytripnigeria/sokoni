@@ -1,0 +1,32 @@
+{
+  "name": "Sokoni",
+  "folders": [
+    {
+      "name": "sokoni-app",
+      "path": "apps/mobile"
+    },
+    {
+      "name": "sokoni-dashboard",
+      "path": "apps/admin"
+    },
+    {
+      "name": "sokoni-api",
+      "path": "services/api"
+    },
+    {
+      "name": "sokoni-domain",
+      "path": "packages/domain"
+    },
+    {
+      "name": "sokoni-root",
+      "path": "."
+    }
+  ],
+  "settings": {
+    "files.exclude": {
+      "**/node_modules": true,
+      "**/.dart_tool": true,
+      "**/build": true
+    }
+  }
+}

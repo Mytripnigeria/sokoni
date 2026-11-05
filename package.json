@@ -1,0 +1,13 @@
+{
+  "name": "sokoni",
+  "private": true,
+  "workspaces": [
+    "apps/admin",
+    "packages/*",
+    "services/*"
+  ],
+  "scripts": {
+    "test": "npm test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}

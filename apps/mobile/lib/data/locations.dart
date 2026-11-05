@@ -1,0 +1,45 @@
+/// Nigerian states the marketplace serves, plus the popular picks shown first in the location picker.
+const nigerianStates = <String>[
+  'Abia',
+  'Adamawa',
+  'Akwa Ibom',
+  'Anambra',
+  'Bauchi',
+  'Bayelsa',
+  'Benue',
+  'Borno',
+  'Cross River',
+  'Delta',
+  'Ebonyi',
+  'Edo',
+  'Ekiti',
+  'Enugu',
+  'FCT',
+  'Gombe',
+  'Imo',
+  'Jigawa',
+  'Kaduna',
+  'Kano',
+  'Katsina',
+  'Kebbi',
+  'Kogi',
+  'Kwara',
+  'Lagos',
+  'Nasarawa',
+  'Niger',
+  'Ogun',
+  'Ondo',
+  'Osun',
+  'Oyo',
+  'Plateau',
+  'Rivers',
+  'Sokoto',
+  'Taraba',
+  'Yobe',
+  'Zamfara',
+];
+
+const popularStates = <String>['Lagos', 'FCT', 'Oyo', 'Kano', 'Enugu'];
+
+/// Display name for a state code. FCT is Abuja.
+String locationLabel(String state) => state == 'FCT' ? 'Abuja (FCT)' : state;

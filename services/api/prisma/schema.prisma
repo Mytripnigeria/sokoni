@@ -1,0 +1,930 @@
+// Sokoni database schema.
+// Money columns are BigInt kobo (1 naira = 100 kobo). Never store money as Float.
+// Status enums must match packages/domain (ORDER_STATUSES and the ledger rules).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Identity
+// ---------------------------------------------------------------------------
+
+model User {
+  id        String     @id @default(cuid())
+  // Optional: Google sign-in does not give us a phone number. The profile asks for it before checkout.
+  phone     String?    @unique
+  email     String?    @unique
+  // Google's stable account id (the `sub` claim of the ID token).
+  googleSub String?    @unique
+  // scrypt hash (see admin/credentials.ts). Set for email sign-up. Null for Google-only accounts.
+  passwordHash String?
+  fullName  String?
+  status    UserStatus @default(ACTIVE)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  sellerProfile       SellerProfile?
+  addresses           Address[]
+  listings            Listing[]            @relation("SellerListings")
+  purchases           Order[]              @relation("BuyerOrders")
+  sales               Order[]              @relation("SellerOrders")
+  favourites          Favourite[]
+  reports             Report[]
+  reviewsGiven        Review[]             @relation("Reviewer")
+  reviewsGot          Review[]             @relation("Reviewee")
+  payouts             Payout[]
+  bankAccounts        SellerBankAccount[]
+  messages            Message[]
+  conversations       Conversation[]       @relation("ConversationBuyer")
+  sellerConvos        Conversation[]       @relation("ConversationSeller")
+  offersMade          Offer[]              @relation("OfferBuyer")
+  offersGot           Offer[]              @relation("OfferSeller")
+  userPackages        UserPackage[]
+  sellerVerifications SellerVerification[]
+  pushDevices         PushDevice[]
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  BANNED
+}
+
+model SellerProfile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  shopName        String
+  bio             String?
+  pickupAddressId String?  @unique
+  verified        Boolean  @default(false)
+  createdAt       DateTime @default(now())
+
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pickupAddress Address? @relation("PickupAddress", fields: [pickupAddressId], references: [id])
+}
+
+model Address {
+  id        String   @id @default(cuid())
+  userId    String
+  label     String   @default("Home")
+  isDefault Boolean  @default(false)
+  fullName  String
+  phone     String
+  street    String
+  landmark  String?
+  lga       String
+  state     String
+  city      String
+  createdAt DateTime @default(now())
+
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pickupFor      SellerProfile? @relation("PickupAddress")
+  deliveryOrders Order[]        @relation("DeliveryAddress")
+
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Catalogue (managed from the admin dashboard)
+// ---------------------------------------------------------------------------
+
+model Category {
+  id       String  @id @default(cuid())
+  name     String
+  slug     String  @unique
+  parentId String?
+  active   Boolean @default(true)
+
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id])
+  children Category[] @relation("CategoryTree")
+  listings Listing[]
+}
+
+model Brand {
+  id       String    @id @default(cuid())
+  name     String
+  slug     String    @unique
+  active   Boolean   @default(true)
+  listings Listing[]
+}
+
+model Size {
+  id       String    @id @default(cuid())
+  label    String
+  groupKey String
+  position Int       @default(0)
+  listings Listing[]
+
+  @@unique([groupKey, label])
+}
+
+model Condition {
+  id       String    @id @default(cuid())
+  name     String    @unique
+  rank     Int
+  listings Listing[]
+}
+
+// ---------------------------------------------------------------------------
+// Listings
+// ---------------------------------------------------------------------------
+
+model Listing {
+  id           String        @id @default(cuid())
+  sellerId     String
+  title        String
+  description  String
+  categoryId   String
+  brandId      String?
+  sizeId       String?
+  conditionId  String
+  colour       String?
+  priceKobo    BigInt
+  // Parcel data used for Shipbubble rate requests.
+  weightGrams  Int
+  parcelSize   ParcelSize    @default(SMALL)
+  state        String
+  status       ListingStatus @default(DRAFT)
+  publishedAt  DateTime?
+  // Promotion. featuredAt is set by the Sokoni team. boostedUntil is set by a paid boost.
+  featuredAt   DateTime?
+  boostedUntil DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  seller             User                @relation("SellerListings", fields: [sellerId], references: [id])
+  category           Category            @relation(fields: [categoryId], references: [id])
+  brand              Brand?              @relation(fields: [brandId], references: [id])
+  size               Size?               @relation(fields: [sizeId], references: [id])
+  condition          Condition           @relation(fields: [conditionId], references: [id])
+  images             ListingImage[]
+  favourites         Favourite[]
+  offers             Offer[]
+  boosts             BoostPurchase[]
+  orders             Order[]
+  reports            Report[]
+  conversations      Conversation[]
+  featuredPlacements FeaturedPlacement[]
+
+  @@index([status, categoryId])
+  @@index([sellerId])
+  @@index([status, featuredAt])
+  @@index([status, boostedUntil])
+}
+
+enum ListingStatus {
+  DRAFT
+  ACTIVE
+  RESERVED
+  SOLD
+  HIDDEN
+  REMOVED
+}
+
+enum ParcelSize {
+  SMALL
+  MEDIUM
+  LARGE
+}
+
+model ListingImage {
+  id         String @id @default(cuid())
+  listingId  String
+  storageKey String
+  position   Int    @default(0)
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([listingId])
+}
+
+// A paid promotion. Confirmed through the same charge path as orders. On success the listing's boostedUntil is set.
+model BoostPurchase {
+  id           String        @id @default(cuid())
+  listingId    String
+  sellerId     String
+  plan         String
+  days         Int
+  amountKobo   BigInt
+  txRef        String        @unique
+  providerTxId String?       @unique
+  status       PaymentStatus @default(PENDING)
+  startsAt     DateTime?
+  endsAt       DateTime?
+  createdAt    DateTime      @default(now())
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([listingId, status])
+}
+
+model Favourite {
+  userId    String
+  listingId String
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@id([userId, listingId])
+}
+
+// ---------------------------------------------------------------------------
+// Orders
+// ---------------------------------------------------------------------------
+
+// A buyer's price proposal on a listing. Accepting one fixes the price for checkout.
+model Offer {
+  id         String      @id @default(cuid())
+  listingId  String
+  buyerId    String
+  sellerId   String
+  amountKobo BigInt
+  status     OfferStatus @default(PENDING)
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  buyer   User    @relation("OfferBuyer", fields: [buyerId], references: [id])
+  seller  User    @relation("OfferSeller", fields: [sellerId], references: [id])
+  order   Order?
+
+  @@index([listingId, status])
+  @@index([buyerId])
+}
+
+enum OfferStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  WITHDRAWN
+}
+
+// One order = one listing = one seller = one shipment.
+model Order {
+  id        String      @id @default(cuid())
+  buyerId   String
+  sellerId  String
+  listingId String
+  status    OrderStatus @default(PENDING_PAYMENT)
+  offerId   String?     @unique
+
+  // Snapshot of the quote at checkout (see packages/domain pricing.ts).
+  itemPriceKobo          BigInt
+  deliveryFeeKobo        BigInt
+  buyerProtectionFeeKobo BigInt
+  buyerTotalKobo         BigInt
+  sellerCommissionKobo   BigInt
+  sellerEarningsKobo     BigInt
+
+  deliveryAddressId String?
+  shippingQuoteId   String? @unique
+
+  autoConfirmAt DateTime?
+  shipByAt      DateTime?
+  paidAt        DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  buyer           User           @relation("BuyerOrders", fields: [buyerId], references: [id])
+  seller          User           @relation("SellerOrders", fields: [sellerId], references: [id])
+  listing         Listing        @relation(fields: [listingId], references: [id])
+  offer           Offer?         @relation(fields: [offerId], references: [id])
+  deliveryAddress Address?       @relation("DeliveryAddress", fields: [deliveryAddressId], references: [id])
+  shippingQuote   ShippingQuote? @relation(fields: [shippingQuoteId], references: [id])
+  payment         Payment?
+  shipment        Shipment?
+  events          OrderEvent[]
+  review          Review?
+  disputes        Dispute[]
+
+  @@index([listingId])
+  @@index([buyerId, status])
+  @@index([sellerId, status])
+  @@index([status, autoConfirmAt])
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+  AWAITING_SHIPMENT
+  LABEL_CREATED
+  IN_TRANSIT
+  OUT_FOR_DELIVERY
+  DELIVERED
+  DELIVERY_FAILED
+  RETURN_IN_PROGRESS
+  DISPUTED
+  COMPLETED
+  CANCELLED
+  REFUNDED
+}
+
+model OrderEvent {
+  id         String       @id @default(cuid())
+  orderId    String
+  fromStatus OrderStatus?
+  toStatus   OrderStatus
+  actorType  ActorType
+  actorId    String?
+  metadata   Json?
+  createdAt  DateTime     @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
+}
+
+enum ActorType {
+  SYSTEM
+  BUYER
+  SELLER
+  ADMIN
+  PROVIDER
+}
+
+model Review {
+  id         String   @id @default(cuid())
+  orderId    String   @unique
+  reviewerId String
+  revieweeId String
+  rating     Int
+  comment    String?
+  // Hidden by staff. Hidden reviews stay on record but leave the seller's public rating.
+  hidden     Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  order    Order @relation(fields: [orderId], references: [id])
+  reviewer User  @relation("Reviewer", fields: [reviewerId], references: [id])
+  reviewee User  @relation("Reviewee", fields: [revieweeId], references: [id])
+}
+
+model Dispute {
+  id           String        @id @default(cuid())
+  orderId      String
+  openedBy     String
+  reason       String
+  status       DisputeStatus @default(OPEN)
+  resolution   String?
+  createdAt    DateTime      @default(now())
+  resolvedAt   DateTime?
+  resolvedById String?
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@index([orderId])
+}
+
+enum DisputeStatus {
+  OPEN
+  RESOLVED_BUYER
+  RESOLVED_SELLER
+  RESOLVED_PARTIAL
+}
+
+// ---------------------------------------------------------------------------
+// Shipping (Shipbubble)
+// ---------------------------------------------------------------------------
+
+model ShippingQuote {
+  id                String   @id @default(cuid())
+  listingId         String
+  buyerId           String
+  deliveryAddressId String
+  courierId         String
+  courierName       String
+  feeKobo           BigInt
+  etaText           String?
+  expiresAt         DateTime
+  providerPayload   Json
+  createdAt         DateTime @default(now())
+
+  orders Order[]
+
+  @@index([listingId, buyerId])
+}
+
+model Shipment {
+  id                 String   @id @default(cuid())
+  orderId            String   @unique
+  provider           String   @default("SHIPBUBBLE")
+  providerShipmentId String   @unique
+  trackingCode       String?
+  status             String
+  labelUrl           String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  order  Order           @relation(fields: [orderId], references: [id])
+  events ShipmentEvent[]
+}
+
+model ShipmentEvent {
+  id              String    @id @default(cuid())
+  shipmentId      String
+  providerEventId String?
+  status          String
+  payload         Json
+  occurredAt      DateTime?
+  receivedAt      DateTime  @default(now())
+
+  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@unique([shipmentId, providerEventId])
+}
+
+// ---------------------------------------------------------------------------
+// Payments and payouts (Flutterwave)
+// ---------------------------------------------------------------------------
+
+model Payment {
+  id           String        @id @default(cuid())
+  orderId      String        @unique
+  provider     String        @default("FLUTTERWAVE")
+  txRef        String        @unique
+  providerTxId String?       @unique
+  status       PaymentStatus @default(PENDING)
+  amountKobo   BigInt
+  currency     String        @default("NGN")
+  verifiedAt   DateTime?
+  rawPayload   Json?
+  createdAt    DateTime      @default(now())
+
+  order Order @relation(fields: [orderId], references: [id])
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESSFUL
+  FAILED
+  REFUNDED
+}
+
+// A seller's saved bank account. The account number is encrypted at the application layer.
+model SellerBankAccount {
+  id               String   @id @default(cuid())
+  userId           String
+  bankCode         String
+  bankName         String
+  accountNumberEnc String
+  accountLast4     String
+  accountName      String
+  createdAt        DateTime @default(now())
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payouts Payout[]
+
+  @@index([userId])
+}
+
+model Payout {
+  id                 String       @id @default(cuid())
+  sellerId           String
+  bankAccountId      String?
+  reference          String       @unique
+  providerTransferId String?      @unique
+  amountKobo         BigInt
+  bankCode           String
+  bankName           String
+  accountNumberEnc   String // copied from the bank account at request time, encrypted
+  accountLast4       String
+  accountName        String
+  status             PayoutStatus @default(REQUESTED)
+  failureReason      String?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  seller      User               @relation(fields: [sellerId], references: [id])
+  bankAccount SellerBankAccount? @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+
+  @@index([sellerId, status])
+}
+
+enum PayoutStatus {
+  REQUESTED
+  SETTLED
+  FAILED
+}
+
+// Double-entry ledger. Each journal is one business event (payment, completion, refund, payout).
+// A journal's entries must sum to the same debit and credit total.
+model LedgerJournal {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  description String
+  createdAt   DateTime @default(now())
+
+  entries LedgerEntry[]
+}
+
+model LedgerEntry {
+  id         String     @id @default(cuid())
+  journalId  String
+  account    String
+  side       LedgerSide
+  amountKobo BigInt
+
+  journal LedgerJournal @relation(fields: [journalId], references: [id], onDelete: Cascade)
+
+  @@index([account])
+}
+
+enum LedgerSide {
+  DEBIT
+  CREDIT
+}
+
+// Stores provider webhooks so each one is processed exactly once.
+model WebhookEvent {
+  id          String    @id @default(cuid())
+  provider    String
+  eventId     String
+  type        String
+  payload     Json
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+
+  @@unique([provider, eventId])
+}
+
+// ---------------------------------------------------------------------------
+// Messaging, trust and safety
+// ---------------------------------------------------------------------------
+
+model Conversation {
+  id        String   @id @default(cuid())
+  listingId String
+  buyerId   String
+  sellerId  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  listing  Listing   @relation(fields: [listingId], references: [id])
+  buyer    User      @relation("ConversationBuyer", fields: [buyerId], references: [id])
+  seller   User      @relation("ConversationSeller", fields: [sellerId], references: [id])
+  messages Message[]
+
+  @@unique([listingId, buyerId])
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  senderId       String
+  body           String
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderId], references: [id])
+
+  @@index([conversationId, createdAt])
+}
+
+model Report {
+  id             String       @id @default(cuid())
+  reporterId     String
+  listingId      String?
+  targetUserId   String?
+  reason         String
+  status         ReportStatus @default(OPEN)
+  createdAt      DateTime     @default(now())
+  resolutionNote String?
+  resolvedAt     DateTime?
+  resolvedById   String?
+
+  reporter User     @relation(fields: [reporterId], references: [id])
+  listing  Listing? @relation(fields: [listingId], references: [id])
+}
+
+enum ReportStatus {
+  OPEN
+  ACTIONED
+  DISMISSED
+}
+
+// ---------------------------------------------------------------------------
+// Admin and configuration
+// ---------------------------------------------------------------------------
+
+model AdminUser {
+  id              String      @id @default(cuid())
+  name            String
+  email           String      @unique
+  roleKey         String
+  role            Role        @relation(fields: [roleKey], references: [key])
+  status          AdminStatus @default(INVITED)
+  // Failed sign-in attempts in a row. After five, the account is locked for 15 minutes.
+  failedLogins    Int         @default(0)
+  lockedUntil     DateTime?
+  passwordHash    String?
+  // Set while a new staff member is setting up their account. Only the hash is stored.
+  inviteTokenHash String?     @unique
+  inviteExpiresAt DateTime?
+  lastActiveAt    DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+}
+
+enum AdminStatus {
+  INVITED
+  ACTIVE
+  DISABLED
+}
+
+// A role is a named set of staff permissions. SUPER_ADMIN is system-owned and cannot be changed or deleted.
+model Role {
+  key         String   @id
+  name        String
+  description String   @default("")
+  permissions String[] @default([])
+  system      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  members AdminUser[]
+}
+
+// Fee settings are changed from the admin dashboard. Each change is a new row, never an update.
+model FeeRule {
+  id            String   @id @default(cuid())
+  key           String
+  // Basis points for percentages (500 = 5%). Kobo or whole days for the other keys.
+  value         Int
+  effectiveFrom DateTime @default(now())
+  createdBy     String?
+
+  @@index([key, effectiveFrom])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String
+  action     String
+  entityType String
+  entityId   String
+  before     Json?
+  after      Json?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+}
+
+// ---------------------------------------------------------------------------
+// Admin dashboard: catalogue fields, packages, seller trust, notifications, locations
+// ---------------------------------------------------------------------------
+
+enum CustomFieldType {
+  TEXT
+  NUMBER
+  SELECT
+  MULTI_SELECT
+  YES_NO
+}
+
+// An extra question sellers answer for some categories. categoryIds lists where it applies.
+model CustomField {
+  id          String          @id @default(cuid())
+  name        String
+  type        CustomFieldType
+  required    Boolean         @default(false)
+  helpText    String?
+  options     String[]        @default([])
+  categoryIds String[]        @default([])
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+}
+
+// What a seller buys to post more listings.
+model ListingPackage {
+  id             String   @id @default(cuid())
+  name           String
+  listingCredits Int
+  durationDays   Int
+  priceKobo      BigInt
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  userPackages UserPackage[]
+}
+
+enum UserPackageStatus {
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+// A listing package a seller holds. Staff grant these today. Checkout for packages will create them too.
+model UserPackage {
+  id               String            @id @default(cuid())
+  userId           String
+  listingPackageId String
+  status           UserPackageStatus @default(ACTIVE)
+  creditsLeft      Int
+  startsAt         DateTime          @default(now())
+  expiresAt        DateTime
+  grantedById      String?
+  createdAt        DateTime          @default(now())
+
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  listingPackage ListingPackage @relation(fields: [listingPackageId], references: [id])
+
+  @@index([userId, status])
+}
+
+// A paid spot at the top of the app. Each placement holds one listing for a window of time.
+model FeaturedPackage {
+  id           String   @id @default(cuid())
+  name         String
+  placement    String
+  durationDays Int
+  priceKobo    BigInt
+  slots        Int
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  placements FeaturedPlacement[]
+}
+
+model FeaturedPlacement {
+  id                String    @id @default(cuid())
+  featuredPackageId String
+  listingId         String
+  startsAt          DateTime  @default(now())
+  endsAt            DateTime
+  endedAt           DateTime?
+  createdById       String?
+  createdAt         DateTime  @default(now())
+
+  featuredPackage FeaturedPackage @relation(fields: [featuredPackageId], references: [id], onDelete: Cascade)
+  listing         Listing         @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([featuredPackageId, endsAt])
+}
+
+enum VerificationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// A seller's identity check. Approving one marks the seller profile verified.
+model SellerVerification {
+  id              String             @id @default(cuid())
+  userId          String
+  status          VerificationStatus @default(PENDING)
+  idType          String
+  idNumberEnc     String
+  bankAccountName String
+  rejectionReason String?
+  submittedAt     DateTime           @default(now())
+  reviewedAt      DateTime?
+  reviewedById    String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, submittedAt])
+}
+
+enum NotificationAudience {
+  ALL_BUYERS
+  ALL_SELLERS
+  LAGOS_CUSTOMERS
+  UNVERIFIED_SELLERS
+  PAYOUT_RECIPIENTS
+}
+
+enum NotificationChannel {
+  PUSH
+  SMS
+  EMAIL
+}
+
+enum NotificationStatus {
+  DRAFT
+  SCHEDULED
+  QUEUED
+  SENT
+  PARTIAL
+  FAILED
+}
+
+enum NotificationDeliveryStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED
+}
+
+// A phone or app install that can receive push notifications. The app registers its token on sign-in.
+model PushDevice {
+  id         String   @id @default(cuid())
+  userId     String
+  token      String   @unique
+  platform   String
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// One attempt to reach one person on one channel. Shows what was sent, what failed and why.
+model NotificationDelivery {
+  id             String                     @id @default(cuid())
+  notificationId String
+  userId         String?
+  channel        NotificationChannel
+  deviceToken    String?
+  status         NotificationDeliveryStatus @default(PENDING)
+  error          String?
+  attemptedAt    DateTime?
+  createdAt      DateTime                   @default(now())
+
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@index([notificationId, status])
+}
+
+// A message staff wrote to a group of users. QUEUED means it is waiting for a delivery provider.
+model Notification {
+  id             String               @id @default(cuid())
+  title          String
+  body           String
+  audience       NotificationAudience
+  channel        NotificationChannel
+  status         NotificationStatus
+  recipientCount Int                  @default(0)
+  deliveredCount Int                  @default(0)
+  failedCount    Int                  @default(0)
+  scheduledAt    DateTime?
+  queuedAt       DateTime?
+  dispatchedAt   DateTime?
+  createdById    String
+  createdAt      DateTime             @default(now())
+
+  deliveries NotificationDelivery[]
+}
+
+model Country {
+  id     String  @id @default(cuid())
+  name   String
+  code   String  @unique
+  active Boolean @default(true)
+  states State[]
+}
+
+model State {
+  id        String  @id @default(cuid())
+  name      String
+  active    Boolean @default(true)
+  countryId String
+  country   Country @relation(fields: [countryId], references: [id])
+  cities    City[]
+
+  @@unique([countryId, name])
+}
+
+model City {
+  id      String  @id @default(cuid())
+  name    String
+  active  Boolean @default(true)
+  stateId String
+  state   State   @relation(fields: [stateId], references: [id])
+  areas   Area[]
+
+  @@unique([stateId, name])
+}
+
+model Area {
+  id               String          @id @default(cuid())
+  name             String
+  deliverable      Boolean         @default(true)
+  cityId           String
+  deliveryRegionId String?
+  city             City            @relation(fields: [cityId], references: [id])
+  deliveryRegion   DeliveryRegion? @relation(fields: [deliveryRegionId], references: [id])
+
+  @@unique([cityId, name])
+}
+
+// A group of states that share courier options and a base fee.
+model DeliveryRegion {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  states      String[] @default([])
+  couriers    String[] @default([])
+  baseFeeKobo BigInt
+  etaText     String
+  active      Boolean  @default(true)
+  areas       Area[]
+}
