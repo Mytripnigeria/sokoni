@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { OAuth2Client } from 'google-auth-library';
 
 /** The identity fields we keep from a verified Google ID token. */
@@ -15,16 +15,21 @@ export abstract class IdentityVerifier {
   abstract verify(idToken: string): Promise<VerifiedIdentity>;
 }
 
-/** Verifies real Google ID tokens against the configured OAuth client ids (the audience). */
+/**
+ * Verifies real Google ID tokens against the configured OAuth client ids (the audience). With no client ids the API
+ * still starts, and Google sign-in is refused with a message saying what to configure.
+ */
 export class GoogleIdentityVerifier extends IdentityVerifier {
   private readonly client = new OAuth2Client();
 
   constructor(private readonly clientIds: string[]) {
     super();
-    if (clientIds.length === 0) throw new Error('GOOGLE_CLIENT_IDS is required to verify Google sign-in');
   }
 
   async verify(idToken: string): Promise<VerifiedIdentity> {
+    if (this.clientIds.length === 0) {
+      throw new ServiceUnavailableException('Google sign-in is not set up yet: add GOOGLE_CLIENT_IDS to the API environment.');
+    }
     let payload;
     try {
       const ticket = await this.client.verifyIdToken({ idToken, audience: this.clientIds });
