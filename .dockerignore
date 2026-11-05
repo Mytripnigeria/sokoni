@@ -1,0 +1,11 @@
+node_modules
+**/node_modules
+**/dist
+apps/mobile
+services/api/uploads
+services/api/.test-uploads
+.env
+**/.env
+.git
+.vercel
+.DS_Store
