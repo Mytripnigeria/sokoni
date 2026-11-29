@@ -39,5 +39,4 @@ npm run db:validate --workspace @sokoni/api  # needs DATABASE_URL set
 - [ ] API service (NestJS): auth, listings, checkout, webhooks
 - [ ] Flutter app screens
 - [ ] Admin dashboard
-- [ ] Shipbubble adapter (needs sandbox key)
 - [ ] Flutterwave adapter (needs sandbox keys)
