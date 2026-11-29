@@ -5,7 +5,7 @@ A Vinted-style secondhand marketplace for Nigeria.
 - Buyers and sellers in one Flutter app
 - Admin dashboard (next milestone)
 - Payments through Flutterwave, with money held by Sokoni until delivery is confirmed
-- Delivery through Shipbubble, with several courier options at checkout
+- Delivery with several courier options at checkout
 
 ## Layout
 
